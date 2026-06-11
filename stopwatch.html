@@ -1,0 +1,272 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="apple-mobile-web-app-title" content="Stopwatch" />
+  <title>Stopwatch</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg: #000;
+      --surface: #1c1c1e;
+      --surface2: #2c2c2e;
+      --text: #fff;
+      --sub: #8e8e93;
+      --green: #30d158;
+      --green-bg: #0f3a1e;
+      --red: #ff453a;
+      --red-bg: #3a1010;
+      --divider: rgba(255,255,255,0.12);
+    }
+
+    html, body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, 'SF Pro Display', 'Helvetica Neue', sans-serif;
+      height: 100%;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    #app {
+      display: flex;
+      flex-direction: column;
+      height: 100dvh;
+      padding-top: env(safe-area-inset-top, 50px);
+      padding-bottom: env(safe-area-inset-bottom, 16px);
+    }
+
+    /* Timer display */
+    #timer-wrap {
+      padding: 40px 24px 16px;
+      text-align: center;
+    }
+
+    #timer {
+      font-size: 86px;
+      font-weight: 200;
+      letter-spacing: -3px;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+      color: var(--text);
+      transition: font-size 0.2s;
+    }
+
+    #timer.compact { font-size: 68px; }
+
+    /* Buttons */
+    #controls {
+      display: flex;
+      justify-content: space-between;
+      padding: 20px 36px 0;
+    }
+
+    .btn {
+      width: 82px;
+      height: 82px;
+      border-radius: 50%;
+      border: none;
+      font-size: 17px;
+      font-weight: 500;
+      font-family: inherit;
+      cursor: pointer;
+      transition: opacity 0.1s, transform 0.1s;
+    }
+
+    .btn:active { opacity: 0.7; transform: scale(0.95); }
+
+    #btn-lap {
+      background: var(--surface2);
+      color: var(--text);
+    }
+
+    #btn-lap:disabled {
+      background: var(--surface);
+      color: #444;
+      cursor: default;
+    }
+
+    #btn-start {
+      background: var(--green-bg);
+      color: var(--green);
+    }
+
+    #btn-start.stop {
+      background: var(--red-bg);
+      color: var(--red);
+    }
+
+    /* Divider */
+    .divider {
+      height: 0.5px;
+      background: var(--divider);
+      margin: 24px 0 0;
+    }
+
+    /* Lap list */
+    #lap-list {
+      flex: 1;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      padding: 0 24px;
+    }
+
+    .lap-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 13px 0;
+      border-bottom: 0.5px solid var(--divider);
+      font-size: 17px;
+      font-weight: 400;
+      color: var(--text);
+    }
+
+    .lap-row.best { color: var(--green); }
+    .lap-row.worst { color: var(--red); }
+    .lap-row.current { color: var(--text); }
+
+    .lap-time {
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.5px;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div id="timer-wrap">
+    <div id="timer">00:00.00</div>
+  </div>
+
+  <div id="controls">
+    <button class="btn" id="btn-lap" disabled>Lap</button>
+    <button class="btn" id="btn-start">Start</button>
+  </div>
+
+  <div class="divider"></div>
+
+  <div id="lap-list"></div>
+</div>
+
+<script>
+  const timerEl = document.getElementById('timer');
+  const lapListEl = document.getElementById('lap-list');
+  const btnLap = document.getElementById('btn-lap');
+  const btnStart = document.getElementById('btn-start');
+
+  let running = false;
+  let elapsed = 0;
+  let lapStart = 0;
+  let rafId = null;
+  let startTs = null;
+  let baseElapsed = 0;
+  let laps = [];
+
+  const PAD = n => String(n).padStart(2, '0');
+
+  function fmt(ms, short = false) {
+    const h = Math.floor(ms / 3600000);
+    const m = Math.floor((ms % 3600000) / 60000);
+    const s = Math.floor((ms % 60000) / 1000);
+    const cs = Math.floor((ms % 1000) / 10);
+    if (short) return `${PAD(m)}:${PAD(s)}.${PAD(cs)}`;
+    if (h > 0) return `${PAD(h)}:${PAD(m)}:${PAD(s)}.${PAD(cs)}`;
+    return `${PAD(m)}:${PAD(s)}.${PAD(cs)}`;
+  }
+
+  function tick(ts) {
+    elapsed = baseElapsed + (ts - startTs);
+    render();
+    rafId = requestAnimationFrame(tick);
+  }
+
+  function render() {
+    timerEl.textContent = fmt(elapsed);
+    timerEl.classList.toggle('compact', elapsed >= 3600000);
+    renderLaps();
+  }
+
+  function renderLaps() {
+    if (!running && elapsed === 0) { lapListEl.innerHTML = ''; return; }
+
+    const durations = laps.map(l => l.duration);
+    const best = laps.length > 1 ? Math.min(...durations) : null;
+    const worst = laps.length > 1 ? Math.max(...durations) : null;
+
+    let html = '';
+
+    // Current live lap
+    const curDur = elapsed - lapStart;
+    html += `<div class="lap-row current">
+      <span>Lap ${laps.length + 1}</span>
+      <span class="lap-time">${fmt(curDur, true)}</span>
+    </div>`;
+
+    // Past laps (newest first)
+    for (let i = laps.length - 1; i >= 0; i--) {
+      const lap = laps[i];
+      let cls = '';
+      if (best !== null && lap.duration === best) cls = 'best';
+      else if (worst !== null && lap.duration === worst) cls = 'worst';
+      html += `<div class="lap-row ${cls}">
+        <span>Lap ${lap.id}</span>
+        <span class="lap-time">${fmt(lap.duration, true)}</span>
+      </div>`;
+    }
+
+    lapListEl.innerHTML = html;
+  }
+
+  btnStart.addEventListener('click', () => {
+    if (running) {
+      // Stop
+      cancelAnimationFrame(rafId);
+      baseElapsed = elapsed;
+      running = false;
+      btnStart.textContent = elapsed === 0 ? 'Start' : 'Resume';
+      btnStart.classList.remove('stop');
+      btnLap.textContent = 'Reset';
+      btnLap.disabled = false;
+    } else {
+      // Start / Resume
+      startTs = performance.now();
+      running = true;
+      rafId = requestAnimationFrame(tick);
+      btnStart.textContent = 'Stop';
+      btnStart.classList.add('stop');
+      btnLap.textContent = 'Lap';
+      btnLap.disabled = false;
+    }
+  });
+
+  btnLap.addEventListener('click', () => {
+    if (!running && elapsed === 0) return;
+    if (running) {
+      // Record lap
+      const dur = elapsed - lapStart;
+      laps.push({ id: laps.length + 1, duration: dur, total: elapsed });
+      lapStart = elapsed;
+    } else {
+      // Reset
+      elapsed = 0;
+      baseElapsed = 0;
+      lapStart = 0;
+      laps = [];
+      timerEl.textContent = '00:00.00';
+      timerEl.classList.remove('compact');
+      btnLap.textContent = 'Lap';
+      btnLap.disabled = true;
+      btnStart.textContent = 'Start';
+      btnStart.classList.remove('stop');
+      lapListEl.innerHTML = '';
+    }
+  });
+</script>
+</body>
+</html>
